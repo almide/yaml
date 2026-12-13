@@ -630,12 +630,20 @@ local fn emit_scalar(s: String) -> String =
   if needs_quote(s) then "\"${s |> string.to_list |> list.map(escape_char) |> list.join("")}\""
   else s
 
-local fn needs_quote(s: String) -> Bool = has_special_chars(s) or result.is_err(value.as_string(plain_value(s)))
+local fn reads_as_date_or_time(s: String) -> Bool = string.contains("0123456789+-", char_at(s, 0)) and string.contains(
+  "0123456789",
+  string.drop(s, 1) |> string.take(1),
+) and (string.contains(string.drop(s, 1), "-") or string.contains(s, ":")) or string.contains(
+  "0123456789",
+  char_at(s, 0),
+) and string.contains(s, ":")
+
+local fn needs_quote(s: String) -> Bool = has_special_chars(s) or reads_as_date_or_time(s) or result.is_err(value.as_string(plain_value(s)))
 
 local fn has_special_chars(s: String) -> Bool = string.contains(s, ": ") or string.ends_with(s, ":") or string.contains(
   s,
   "#",
-) or string.trim(s) != s or string.contains("[]{},&*!|>'\"%@`?", char_at(s, 0)) or is_seq_start(s) or s == "<<" or s == "---" or s == "..." or (s |> string.to_list |> list.any((c) => escape_char(c) != c))
+) or string.trim(s) != s or string.contains("[]{},&*!|>'\"%@`?", char_at(s, 0)) or is_seq_start(s) or s == "<<" or s == "=" or s == "---" or s == "..." or (s |> string.to_list |> list.any((c) => escape_char(c) != c))
 
 local fn escape_char(c: String) -> String = match c {
   "\\" => "\\\\",

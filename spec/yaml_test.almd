@@ -1218,3 +1218,10 @@ test "refuses a blank line deeper than its block" {
 test "a line of a tab is text in a block" {
   assert_eq(parsed("a: |\n \t\nb: 1")!, "{\"a\":\"\\t\\n\",\"b\":1}")
 }
+
+test "text that other readers take for a date or a time is quoted" {
+  assert_eq(
+    yaml.stringify(value.array(["2026-01-01", "1:30", "=", "a-1", "x:y"] |> list.map((x) => value.string(x)))),
+    "- \"2026-01-01\"\n- \"1:30\"\n- \"=\"\n- a-1\n- x:y",
+  )
+}
