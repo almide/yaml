@@ -1,165 +1,528 @@
 import json
 
 effect fn parse(text: String) -> Value = {
-  let lines = string.replace(text, "\r\n", "\n")
-    |> string.lines
-    |> list.filter((l) => { let t = string.trim(l); t != "---" and t != "..." })
-    |> list.map((l) => trim_comment(l))
-  parse_lines(lines)!
+  let lines = one_document(text |> string.replace("\r\n", "\n") |> strip_bom |> string.lines)!
+  let start = next_content(lines, 0)
+  if start >= list.len(lines) then value.null()
+  else {
+    let (v, end) = parse_root(lines, start)!
+    let rest = next_content(lines, end)
+    guard rest >= list.len(lines) else fail(rest, "this line does not belong to the value above it")!
+    v
+  }
 }
 
 fn stringify(v: Value) -> String = emit(v, 0)
 
-local fn trim_comment(line: String) -> String =
-  match scan_quote(line, 0, false) { some(p) => string.trim_end(string.slice(line, 0, p)), none => line }
-local fn indent_of(l: String) -> Int = string.len(l) - string.len(string.trim_start(l))
-local fn is_blank(l: String) -> Bool = { let t = string.trim(l); string.is_empty(t) or string.starts_with(t, "#") }
-local fn is_seq_start(t: String) -> Bool = string.starts_with(t, "- ") or t == "-"
-local fn is_null_str(s: String) -> Bool = s == "null" or s == "Null" or s == "NULL" or s == "~" or s == ""
-local fn is_bool_true(l: String) -> Bool = l == "true" or l == "yes" or l == "on"
-local fn is_bool_false(l: String) -> Bool = l == "false" or l == "no" or l == "off"
-local fn is_quoted(s: String, q: String) -> Bool = string.len(s) >= 2 and string.starts_with(s, q) and string.ends_with(s, q)
-local fn is_block_ind(s: String) -> Bool = s == "|" or s == ">" or s == "|+" or s == "|-" or s == ">+" or s == ">-"
+local fn max_indent() -> Int = 512
+
+local fn max_flow_depth() -> Int = 64
+
+local effect fn fail[T](pos: Int, what: String) -> T = err("yaml: ${what} at line ${int.to_string(pos + 1)}")
+
+local fn strip_bom(s: String) -> String =
+  if string.starts_with(s, "\u{feff}") then string.drop(s, 1) else s
+
+local fn char_at(s: String, i: Int) -> String = string.get(s, i) ?? ""
+
+local fn is_gap(c: String) -> Bool = c == " " or c == "\t" or c == ""
+
 local fn line_at(lines: List[String], i: Int) -> String = list.get(lines, i) ?? ""
-local fn scan_quote(s: String, pos: Int, in_q: Bool) -> Option[Int] =
-  if pos >= string.len(s) then none
-  else {
-    let c = string.get(s, pos) ?? ""
-    if in_q then scan_quote(s, pos + 1, not (c == "'" or c == "\""))
-    else if c == "#" and (pos == 0 or (string.get(s, pos - 1) ?? "") == " ") then some(pos)
-    else scan_quote(s, pos + 1, c == "'" or c == "\"")
-  }
-local fn find_colon(s: String) -> Option[Int] = find_colon_at(s, 0, false)
-local fn find_colon_at(s: String, pos: Int, in_q: Bool) -> Option[Int] =
-  if pos >= string.len(s) then none
-  else {
-    let c = string.get(s, pos) ?? ""
-    if in_q then find_colon_at(s, pos + 1, not (c == "'" or c == "\""))
-    else if c == ":" and ((string.get(s, pos + 1) ?? "") == " " or pos + 1 >= string.len(s)) then some(pos)
-    else find_colon_at(s, pos + 1, c == "'" or c == "\"")
-  }
 
-local effect fn parse_lines(lines: List[String]) -> Value = {
-  let first = lines |> list.enumerate |> list.find((e) => not is_blank(e.1))
-  match first {
-    none => value.null(),
-    some((idx, line)) => { let (v, _) = dispatch(lines, idx, line)!; v },
-  }
-}
-local effect fn dispatch(lines: List[String], idx: Int, line: String) -> (Value, Int) = {
-  let t = string.trim(line)
-  let ind = indent_of(line)
-  if is_seq_start(t) then parse_sequence(lines, idx, ind)!
-  else if string.starts_with(t, "[") then (parse_flow_seq(t), idx + 1)
-  else if string.starts_with(t, "{") then (parse_flow_map(t), idx + 1)
-  else parse_mapping(lines, idx, ind)!
+local fn indent_of(l: String) -> Int = string.len(string.take_while(l, (c) => c == " "))
+
+local fn is_blank(l: String) -> Bool = {
+  let t = string.trim(l)
+  string.is_empty(t) or string.starts_with(t, "#")
 }
 
-local effect fn parse_mapping(lines: List[String], start: Int, base: Int) -> (Value, Int) =
-  collect_map(lines, start, base, [])!
-local effect fn collect_map(lines: List[String], pos: Int, base: Int, pairs: List[(String, Value)]) -> (Value, Int) =
-  if pos >= list.len(lines) then (value.object(pairs), pos)
-  else {
-    let line = line_at(lines, pos)
-    if is_blank(line) then collect_map(lines, pos + 1, base, pairs)!
-    else if indent_of(line) != base then (value.object(pairs), pos)
-    else map_entry(lines, pos, base, pairs, string.trim(line))!
-  }
-local effect fn map_entry(lines: List[String], pos: Int, base: Int, pairs: List[(String, Value)], t: String) -> (Value, Int) =
-  match find_colon(t) {
-    none => (value.object(pairs), pos),
-    some(cp) => {
-      let key = unquote(string.trim(string.slice(t, 0, cp)))
-      let after = string.trim(string.drop(t, cp + 1))
-      let (val, next) = after_colon(lines, pos, base, after)!
-      collect_map(lines, next, base, pairs + [(key, val)])!
+local fn is_seq_start(t: String) -> Bool = t == "-" or string.starts_with(t, "- ") or string.starts_with(
+  t,
+  "-\t",
+)
+
+local fn is_marker(l: String, mark: String) -> Bool = string.starts_with(l, mark) and is_gap(char_at(l, 3))
+
+local fn next_content(lines: List[String], pos: Int) -> Int =
+  if pos < list.len(lines) and is_blank(line_at(lines, pos)) then next_content(lines, pos + 1) else pos
+
+local effect fn one_document(lines: List[String]) -> List[String] = {
+  let first = next_content(lines, 0)
+  guard not string.starts_with(line_at(lines, first), "%") else fail(
+    first,
+    "a %directive is not supported",
+  )!
+  let body = if is_marker(line_at(lines, first), "---") then {
+    guard is_blank(string.drop(line_at(lines, first), 3)) else fail(
+      first,
+      "a value on the `---` line is not supported",
+    )!
+    list.set(lines, first, "")
+  } else lines
+  let marks = body |> list.enumerate |> list.filter((e) => is_marker(e.1, "---") or is_marker(e.1, "..."))
+  match list.first(marks) {
+    none => body,
+    some((at, _)) => {
+      let after = next_content(body, at + 1)
+      guard is_marker(line_at(body, at), "...") and after >= list.len(body) else fail(
+        at,
+        "more than one document is not supported",
+      )!
+      list.take(body, at)
     },
   }
-local effect fn after_colon(lines: List[String], pos: Int, base: Int, after: String) -> (Value, Int) =
-  if is_block_ind(after) then block_scalar(lines, pos + 1, base, after)
-  else if string.len(after) > 0 then (parse_inline(after), pos + 1)
-  else parse_nested(lines, pos + 1, base)!
-local fn unquote(s: String) -> String =
-  if is_quoted(s, "'") then string.slice(s, 1, string.len(s) - 1)
-  else if is_quoted(s, "\"") then unescape(string.slice(s, 1, string.len(s) - 1))
-  else s
+}
 
-local effect fn parse_sequence(lines: List[String], start: Int, base: Int) -> (Value, Int) =
-  collect_seq(lines, start, base, [])!
-local effect fn collect_seq(lines: List[String], pos: Int, base: Int, items: List[Value]) -> (Value, Int) =
-  if pos >= list.len(lines) then (value.array(items), pos)
+local effect fn content_at(lines: List[String], pos: Int) -> String = {
+  let line = line_at(lines, pos)
+  let ind = indent_of(line)
+  guard char_at(line, ind) != "\t" else fail(pos, "a tab cannot indent")!
+  guard ind <= max_indent() else fail(pos, "nested too deeply")!
+  cut_comment(pos, string.drop(line, ind))!
+}
+
+local type Scan = { pos: Int, fresh: Bool }
+
+local effect fn skip_quoted(line: Int, s: String, pos: Int) -> Int = skip_quoted_at(
+  line,
+  s,
+  pos + 1,
+  char_at(s, pos),
+)!
+
+local effect fn skip_quoted_at(line: Int, s: String, pos: Int, q: String) -> Int = {
+  let rest = string.drop(s, pos)
+  let close = match string.index_of(rest, q) {
+    some(n) => n,
+    none => fail(line, "a quoted string must close on the line it opens")!,
+  }
+  match if q == "\"" then string.index_of(string.take(rest, close), "\\") else none {
+    some(slash) => skip_quoted_at(line, s, pos + slash + 2, q)!,
+    none => if q == "'" and char_at(s, pos + close + 1) == "'" then skip_quoted_at(
+      line,
+      s,
+      pos + close + 2,
+      q,
+    )!
+    else pos + close + 1,
+  }
+}
+
+local fn opens_quote(s: String, at: Scan) -> Bool = at.fresh and (char_at(s, at.pos) == "\"" or char_at(
+  s,
+  at.pos,
+) == "'")
+
+local fn step(s: String, at: Scan) -> Scan = {
+  let c = char_at(s, at.pos)
+  let starts = c == "[" or c == "{" or c == "," or ((c == ":" or c == "-") and is_gap(char_at(s, at.pos + 1)))
+  Scan { pos: at.pos + 1, fresh: starts or (at.fresh and is_gap(c)) }
+}
+
+local effect fn cut_comment(line: Int, s: String) -> String =
+  if string.starts_with(s, "#") or string.contains(s, " #") or string.contains(s, "\t#") then cut_at(
+    line,
+    s,
+    Scan { pos: 0, fresh: true },
+  )!
+  else string.trim_end(s)
+
+local effect fn cut_at(line: Int, s: String, at: Scan) -> String =
+  if at.pos >= string.len(s) then string.trim_end(s)
+  else if opens_quote(s, at) then cut_at(
+    line,
+    s,
+    Scan { pos: skip_quoted(line, s, at.pos)!, fresh: false },
+  )!
+  else if char_at(s, at.pos) == "#" and (at.pos == 0 or is_gap(char_at(s, at.pos - 1))) then string.trim_end(string.take(s, at.pos))
+  else cut_at(line, s, step(s, at))!
+
+local effect fn find_colon(line: Int, s: String) -> Int? =
+  if string.starts_with(s, "[") or string.starts_with(s, "{") then none
+  else if string.starts_with(s, "\"") or string.starts_with(s, "'") then {
+    let after = skip_quoted(line, s, 0)!
+    let colon = after + string.len(string.take_while(string.drop(s, after), (c) => c == " "))
+    if char_at(s, colon) == ":" and is_gap(char_at(s, colon + 1)) then some(colon) else none
+  } else find_plain_colon(s)
+
+local fn find_plain_colon(s: String) -> Int? = {
+  let at_end = if string.ends_with(s, ":") then [string.len(s) - 1]
+  else []
+  let inside = [string.index_of(s, ": "), string.index_of(s, ":\t")] |> list.filter_map((i) => i)
+  list.min(inside + at_end)
+}
+
+local effect fn parse_root(lines: List[String], pos: Int) -> (Value, Int) = {
+  let t = content_at(lines, pos)!
+  if is_seq_start(t) then collect_seq(lines, pos, indent_of(line_at(lines, pos)), [])!
+  else match find_colon(pos, t)! {
+    some(_) => collect_map(lines, pos, indent_of(line_at(lines, pos)), [])!,
+    none => value_after(lines, pos, -1, t)!,
+  }
+}
+
+local effect fn collect_map(lines: List[String], from: Int, base: Int, pairs: List[(String, Value)]) -> (Value, Int) = {
+  let pos = next_content(lines, from)
+  let ind = indent_of(line_at(lines, pos))
+  if pos >= list.len(lines) or ind < base then (value.object(pairs), pos)
   else {
-    let line = line_at(lines, pos)
-    if is_blank(line) then collect_seq(lines, pos + 1, base, items)!
-    else if indent_of(line) != base then (value.array(items), pos)
-    else seq_item(lines, pos, base, items, string.trim(line))!
-  }
-local effect fn seq_item(lines: List[String], pos: Int, base: Int, items: List[Value], t: String) -> (Value, Int) =
-  if not is_seq_start(t) then (value.array(items), pos)
-  else { let (val, next) = dash_item(lines, pos, base, t)!; collect_seq(lines, next, base, items + [val])! }
-local effect fn dash_item(lines: List[String], pos: Int, base: Int, t: String) -> (Value, Int) =
-  if t == "-" then parse_nested(lines, pos + 1, base)!
-  else dash_after(lines, pos, base, string.trim(string.drop(t, 2)))!
-local effect fn dash_after(lines: List[String], pos: Int, base: Int, after: String) -> (Value, Int) =
-  if string.len(after) == 0 then parse_nested(lines, pos + 1, base)!
-  else if is_seq_start(after) then nested_seq(lines, pos, base)!
-  else if match find_colon(after) { some(_) => true, none => false } then seq_map(lines, pos, base)!
-  else (parse_inline(after), pos + 1)
-local effect fn seq_map(lines: List[String], dp: Int, sb: Int) -> (Value, Int) = {
-  let after = string.trim(string.drop(string.trim(line_at(lines, dp)), 2))
-  parse_mapping(list.set(lines, dp, string.repeat(" ", sb + 2) + after), dp, sb + 2)!
-}
-local effect fn nested_seq(lines: List[String], dp: Int, sb: Int) -> (Value, Int) = {
-  let after = string.drop(string.trim(line_at(lines, dp)), 2)
-  parse_sequence(list.set(lines, dp, string.repeat(" ", sb + 2) + after), dp, sb + 2)!
-}
-
-local effect fn parse_nested(lines: List[String], pos: Int, parent: Int) -> (Value, Int) = {
-  let next = lines |> list.drop(pos) |> list.enumerate |> list.find((e) => not is_blank(e.1))
-  match next {
-    none => (value.null(), list.len(lines)),
-    some((offset, line)) => nested_dispatch(lines, pos + offset, indent_of(line), string.trim(line), parent)!,
+    let t = content_at(lines, pos)!
+    guard ind == base else fail(pos, "unexpected indentation")!
+    if is_seq_start(t) then (value.object(pairs), pos)
+    else {
+      let (key, after) = split_key(pos, t)!
+      guard not (pairs |> list.any((p) => p.0 == key)) else fail(
+        pos,
+        "the key `${key}` is written twice",
+      )!
+      let (val, next) = value_after(lines, pos, base, after)!
+      collect_map(lines, next, base, pairs + [(key, val)])!
+    }
   }
 }
-local effect fn nested_dispatch(lines: List[String], pos: Int, ci: Int, t: String, parent: Int) -> (Value, Int) =
-  if ci < parent then (value.null(), pos)
-  else if is_seq_start(t) then parse_sequence(lines, pos, ci)!
-  else if ci == parent then (value.null(), pos)
-  else parse_mapping(lines, pos, ci)!
 
-local fn block_scalar(lines: List[String], start: Int, parent: Int, ind: String) -> (Value, Int) = {
-  let (content, end) = collect_block(lines, start, parent, -1, [])
-  let joined = if string.starts_with(ind, "|") then list.join(content, "\n") else list.join(content, " ")
-  (value.string(if string.ends_with(ind, "-") then joined else joined + "\n"), end)
-}
-local fn collect_block(lines: List[String], pos: Int, parent: Int, bi: Int, acc: List[String]) -> (List[String], Int) =
-  if pos >= list.len(lines) then (acc, pos)
-  else block_line(lines, pos, parent, bi, acc, line_at(lines, pos))
-local fn block_line(lines: List[String], pos: Int, parent: Int, bi: Int, acc: List[String], line: String) -> (List[String], Int) =
-  if is_blank(line) then collect_block(lines, pos + 1, parent, bi, if list.is_empty(acc) then acc else acc + [""])
-  else block_nonblank(lines, pos, parent, bi, acc, line, indent_of(line))
-local fn block_nonblank(lines: List[String], pos: Int, parent: Int, bi: Int, acc: List[String], line: String, ind: Int) -> (List[String], Int) = {
-  let b = if bi < 0 then ind else bi
-  if ind <= parent or ind < b then (acc, pos)
-  else collect_block(lines, pos + 1, parent, b, acc + [string.drop(line, b)])
+local effect fn split_key(pos: Int, t: String) -> (String, String) = match find_colon(pos, t)! {
+  none => fail(pos, "expected `key: value`")!,
+  some(cp) => {
+    let raw = string.trim_end(string.take(t, cp))
+    guard raw != "<<" else fail(pos, "a merge key (<<) is not supported")!
+    guard raw != "" else fail(pos, "a key is missing before `:`")!
+    let key = if is_quote(char_at(raw, 0)) then quoted(pos, raw)!
+    else plain_text(pos, raw)!
+    (key, string.trim(string.drop(t, cp + 1)))
+  },
 }
 
-local fn parse_inline(s: String) -> Value = {
-  let t = string.trim(s)
-  if string.starts_with(t, "[") then parse_flow_seq(t)
-  else if string.starts_with(t, "{") then parse_flow_map(t)
-  else parse_scalar(t)
+local effect fn collect_seq(lines: List[String], from: Int, base: Int, items: List[Value]) -> (Value, Int) = {
+  let pos = next_content(lines, from)
+  let ind = indent_of(line_at(lines, pos))
+  if pos >= list.len(lines) or ind < base then (value.array(items), pos)
+  else {
+    let t = content_at(lines, pos)!
+    guard ind == base else fail(pos, "unexpected indentation")!
+    if not is_seq_start(t) then (value.array(items), pos)
+    else {
+      let (val, next) = seq_item(lines, pos, base, t)!
+      collect_seq(lines, next, base, items + [val])!
+    }
+  }
 }
-local fn parse_scalar(s: String) -> Value =
-  if is_null_str(s) then value.null() else scalar_typed(s, string.to_lower(s))
-local fn scalar_typed(s: String, low: String) -> Value =
-  if is_bool_true(low) then value.bool(true)
+
+local effect fn seq_item(lines: List[String], pos: Int, base: Int, t: String) -> (Value, Int) = {
+  guard char_at(t, 1) != "\t" else fail(pos, "a tab cannot follow `-`")!
+  let after = string.trim(string.drop(t, 1))
+  let opens = is_seq_start(after) or option.is_some(find_colon(pos, after)!)
+  if not opens then value_after(lines, pos, base, after)!
+  else {
+    let inner = list.set(
+      lines,
+      pos,
+      string.repeat(" ", base + 1) + string.drop(line_at(lines, pos), base + 1),
+    )
+    let at = indent_of(line_at(inner, pos))
+    if is_seq_start(after) then collect_seq(inner, pos, at, [])!
+    else collect_map(inner, pos, at, [])!
+  }
+}
+
+local effect fn value_after(lines: List[String], pos: Int, base: Int, after: String) -> (Value, Int) = {
+  let c = char_at(after, 0)
+  if c == "" then nested(lines, pos + 1, base)!
+  else if c == "|" or c == ">" then block_scalar(lines, pos, base, after)!
+  else {
+    let v = inline_value(pos, after)!
+    let next = next_content(lines, pos + 1)
+    guard next >= list.len(lines) or indent_of(line_at(lines, next)) <= base or char_at(
+      line_at(lines, next),
+      0,
+    ) == "\t" else fail(
+      next,
+      "a value that goes on to the next line is not supported; write it as a block (| or >)",
+    )!
+    (v, pos + 1)
+  }
+}
+
+local effect fn nested(lines: List[String], from: Int, base: Int) -> (Value, Int) = {
+  let pos = next_content(lines, from)
+  let ind = indent_of(line_at(lines, pos))
+  if pos >= list.len(lines) or ind < base then (value.null(), pos)
+  else {
+    let t = content_at(lines, pos)!
+    if is_seq_start(t) and (ind > base or not string.starts_with(
+      string.trim_start(line_at(lines, from - 1)),
+      "-",
+    )) then collect_seq(lines, pos, ind, [])!
+    else if ind <= base then (value.null(), pos)
+    else match find_colon(pos, t)! {
+      some(_) => collect_map(lines, pos, ind, [])!,
+      none => value_after(lines, pos, base, t)!,
+    }
+  }
+}
+
+local type Block = { folded: Bool, chomp: String, indent: Int }
+
+local effect fn block_header(pos: Int, s: String) -> Block = {
+  let marks = string.drop(s, 1)
+  let digits = marks |> string.to_list |> list.filter((c) => c != "+" and c != "-")
+  let chomps = marks |> string.to_list |> list.filter((c) => c == "+" or c == "-")
+  let wide = match list.first(digits) {
+    none => 0,
+    some(d) => int.parse(d) ?? 0,
+  }
+  guard list.len(digits) <= 1 and list.len(chomps) <= 1 and (list.is_empty(digits) or wide > 0) else fail(
+    pos,
+    "`${s}` is not a block header",
+  )!
+  Block { folded: string.starts_with(s, ">"), chomp: list.first(chomps) ?? "", indent: wide }
+}
+
+local effect fn block_scalar(lines: List[String], pos: Int, base: Int, header: String) -> (Value, Int) = {
+  let b = block_header(pos, header)!
+  let parent = if base < 0 then 0 else base
+  let first = first_text(lines, pos + 1)
+  let ind = if b.indent > 0 then parent + b.indent
+  else indent_of(line_at(lines, first))
+  if b.indent == 0 and (first >= list.len(lines) or ind <= base) then (value.string(if b.chomp == "+" then string.repeat("\n", first - pos - 1) else ""), first)
+  else {
+    let lead = lines |> list.drop(pos + 1) |> list.take(first - pos - 1)
+    guard not (lead |> list.any((l) => string.len(l) > ind)) else fail(
+      first,
+      "a blank line above is indented deeper than this block",
+    )!
+    let end = block_end(lines, pos + 1, ind)
+    let body = lines |> list.drop(pos + 1) |> list.take(end - pos - 1) |> list.map((l) => string.drop(l, ind))
+    let last = last_text(body, list.len(body))
+    let text = join_block(body, 0, last, b.folded, "", 0, "")
+    let ending = if last == 0 then ""
+    else if b.chomp == "-" then "" else "\n"
+    let kept = if b.chomp == "+" then string.repeat("\n", list.len(body) - last) else ""
+    (value.string(text + ending + kept), end)
+  }
+}
+
+local fn is_only_spaces(l: String) -> Bool = indent_of(l) == string.len(l)
+
+local fn first_text(lines: List[String], pos: Int) -> Int =
+  if pos < list.len(lines) and is_only_spaces(line_at(lines, pos)) then first_text(
+    lines,
+    pos + 1,
+  ) else pos
+
+local fn last_text(body: List[String], n: Int) -> Int =
+  if n > 0 and string.is_empty(line_at(body, n - 1)) then last_text(body, n - 1) else n
+
+local fn block_end(lines: List[String], pos: Int, ind: Int) -> Int =
+  if pos >= list.len(lines) then pos
+  else if is_only_spaces(line_at(lines, pos)) or indent_of(line_at(lines, pos)) >= ind then block_end(
+    lines,
+    pos + 1,
+    ind,
+  )
+  else pos
+
+local fn join_block(body: List[String], i: Int, n: Int, folded: Bool, prev: String, blanks: Int, acc: String) -> String =
+  if i >= n then acc
+  else {
+    let l = line_at(body, i)
+    if string.is_empty(l) then join_block(body, i + 1, n, folded, prev, blanks + 1, acc)
+    else {
+      let flows = folded and not is_gap(char_at(prev, 0)) and not is_gap(char_at(l, 0))
+      let gap = if string.is_empty(prev) then string.repeat("\n", blanks)
+      else if not flows then string.repeat("\n", blanks + 1)
+      else if blanks == 0 then " "
+      else string.repeat("\n", blanks)
+      join_block(body, i + 1, n, folded, l, 0, acc + gap + l)
+    }
+  }
+
+local fn is_quote(c: String) -> Bool = c == "\"" or c == "'"
+
+local effect fn inline_value(pos: Int, s: String) -> Value = {
+  let c = char_at(s, 0)
+  if c == "[" or c == "{" then {
+    let (v, end) = flow_value(pos, s, 0, 0)!
+    guard end >= string.len(s) else fail(pos, "text after the closing bracket")!
+    v
+  } else if is_quote(c) then value.string(quoted(pos, s)!)
+  else {
+    guard not is_seq_start(s) else fail(pos, "a list cannot start on the line of its key")!
+    guard option.is_none(find_plain_colon(s)) else fail(
+      pos,
+      "a second `: ` on one line; quote the value",
+    )!
+    plain_value(plain_text(pos, s)!)
+  }
+}
+
+local effect fn plain_text(pos: Int, s: String) -> String = {
+  let c = char_at(s, 0)
+  guard c != "&" and c != "*" else fail(
+    pos,
+    "an anchor or alias (& or *) is not supported; quote the text if it is one",
+  )!
+  guard s != "?" and not string.starts_with(s, "? ") else fail(
+    pos,
+    "a complex key (?) is not supported",
+  )!
+  guard c != "!" else fail(pos, "a tag (!) is not supported; quote the text if it is one")!
+  guard not string.contains("@`%|>,]}", c) or c == "" else fail(
+    pos,
+    "a plain value cannot start with `${c}`",
+  )!
+  s
+}
+
+local effect fn quoted(pos: Int, s: String) -> String = {
+  let end = skip_quoted(pos, s, 0)!
+  guard end == string.len(s) else fail(pos, "text after the closing quote")!
+  let inner = string.slice(s, 1, end - 1)
+  if string.starts_with(s, "'") then string.replace(inner, "''", "'")
+  else unescape(pos, inner, 0, "")!
+}
+
+local effect fn unescape(line: Int, s: String, pos: Int, acc: String) -> String = match string.index_of(
+  string.drop(s, pos),
+  "\\",
+) {
+  none => acc + string.drop(s, pos),
+  some(skip) => {
+    let at = pos + skip
+    let c = char_at(s, at + 1)
+    let digits = match c {
+      "x" => 2,
+      "u" => 4,
+      "U" => 8,
+      _ => 0,
+    }
+    let text = if digits > 0 then code_escape(
+      line,
+      string.slice(s, at + 2, at + 2 + digits),
+      digits,
+    )!
+    else char_escape(line, c)!
+    unescape(line, s, at + 2 + digits, acc + string.slice(s, pos, at) + text)!
+  },
+}
+
+local effect fn code_escape(line: Int, hex: String, digits: Int) -> String = {
+  let code = if string.len(hex) == digits then int.parse_radix(hex, 16)?
+  else none
+  match option.flat_map(code, (n) => string.from_codepoint(n)) {
+    some(c) => c,
+    none => fail(line, "`${hex}` is not a character code")!,
+  }
+}
+
+local effect fn char_escape(line: Int, c: String) -> String = match c {
+  "n" => "\n",
+  "t" => "\t",
+  "r" => "\r",
+  "0" => "\u{0}",
+  "a" => "\u{7}",
+  "b" => "\u{8}",
+  "v" => "\u{b}",
+  "f" => "\u{c}",
+  "e" => "\u{1b}",
+  "\\" => "\\",
+  "\"" => "\"",
+  "/" => "/",
+  " " => " ",
+  _ => fail(line, "`\\${c}` is not an escape")!,
+}
+
+local fn skip_gap(s: String, pos: Int) -> Int =
+  if pos < string.len(s) and is_gap(char_at(s, pos)) then skip_gap(s, pos + 1) else pos
+
+local effect fn flow_value(line: Int, s: String, from: Int, depth: Int) -> (Value, Int) = {
+  guard depth < max_flow_depth() else fail(line, "nested too deeply")!
+  let pos = skip_gap(s, from)
+  match char_at(s, pos) {
+    "[" => flow_seq(line, s, pos + 1, depth, [])!,
+    "{" => flow_map(line, s, pos + 1, depth, [])!,
+    c => {
+      let (text, end) = flow_text(line, s, pos)!
+      (if is_quote(c) then value.string(text) else plain_value(text), end)
+    },
+  }
+}
+
+local effect fn flow_text(line: Int, s: String, pos: Int) -> (String, Int) =
+  if is_quote(char_at(s, pos)) then {
+    let end = skip_quoted(line, s, pos)!
+    (quoted(line, string.slice(s, pos, end))!, end)
+  } else {
+    let end = flow_plain_end(line, s, pos)!
+    (plain_text(line, string.trim(string.slice(s, pos, end)))!, end)
+  }
+
+local effect fn flow_plain_end(line: Int, s: String, pos: Int) -> Int = {
+  let c = char_at(s, pos)
+  let next = char_at(s, pos + 1)
+  if pos >= string.len(s) then fail(line, "a [ or { must close on the line it opens")!
+  else if c == "," or c == "]" or c == "}" then pos
+  else if c == ":" and (is_gap(next) or string.contains(",]}", next)) then pos
+  else if c == "[" or c == "{" then fail(line, "a bracket inside a plain value; quote the value")!
+  else flow_plain_end(line, s, pos + 1)!
+}
+
+local effect fn flow_seq(line: Int, s: String, from: Int, depth: Int, items: List[Value]) -> (Value, Int) = {
+  let pos = skip_gap(s, from)
+  if char_at(s, pos) == "]" then (value.array(items), skip_gap(s, pos + 1))
+  else {
+    guard char_at(s, pos) != "," else fail(line, "an empty item in [ ]")!
+    let (v, end) = flow_value(line, s, pos, depth + 1)!
+    let next = flow_next(line, s, end, "]")!
+    flow_seq(line, s, next, depth, items + [v])!
+  }
+}
+
+local effect fn flow_map(line: Int, s: String, from: Int, depth: Int, pairs: List[(String, Value)]) -> (Value, Int) = {
+  let pos = skip_gap(s, from)
+  if char_at(s, pos) == "}" then (value.object(pairs), skip_gap(s, pos + 1))
+  else {
+    guard char_at(s, pos) != "," else fail(line, "an empty entry in { }")!
+    let (key, key_end) = flow_text(line, s, pos)!
+    guard not (pairs |> list.any((p) => p.0 == key)) else fail(
+      line,
+      "the key `${key}` is written twice",
+    )!
+    let colon = skip_gap(s, key_end)
+    let at = skip_gap(s, colon + 1)
+    let bare = char_at(s, colon) != ":" or char_at(s, at) == "," or char_at(s, at) == "}"
+    let (v, end) = if bare then (value.null(), if char_at(s, colon) == ":" then at else colon)
+    else flow_value(line, s, at, depth + 1)!
+    flow_map(line, s, flow_next(line, s, end, "}")!, depth, pairs + [(key, v)])!
+  }
+}
+
+local effect fn flow_next(line: Int, s: String, from: Int, close: String) -> Int = {
+  let pos = skip_gap(s, from)
+  let c = char_at(s, pos)
+  if c == "," then pos + 1
+  else if c == close then pos
+  else fail(
+    line,
+    if c == "" then "a [ or { must close on the line it opens"
+    else "expected `,` or `${close}`",
+  )!
+}
+
+local fn is_null_str(s: String) -> Bool = s == "null" or s == "Null" or s == "NULL" or s == "~" or s == ""
+
+local fn is_bool_true(l: String) -> Bool = l == "true" or l == "yes" or l == "on"
+
+local fn is_bool_false(l: String) -> Bool = l == "false" or l == "no" or l == "off"
+
+local fn plain_value(s: String) -> Value = {
+  let low = string.to_lower(s)
+  if is_null_str(s) then value.null()
+  else if is_bool_true(low) then value.bool(true)
   else if is_bool_false(low) then value.bool(false)
-  else scalar_value(s, low)
-local fn scalar_value(s: String, low: String) -> Value =
-  if is_quoted(s, "'") then value.string(string.slice(s, 1, string.len(s) - 1))
-  else if is_quoted(s, "\"") then value.string(unescape(string.slice(s, 1, string.len(s) - 1)))
   else scalar_numeric(s, low)
+}
+
 local fn scalar_numeric(s: String, low: String) -> Value =
   if low == ".inf" or low == "+.inf" then value.float(1.0 / 0.0)
   else if low == "-.inf" then value.float(-1.0 / 0.0)
@@ -167,102 +530,134 @@ local fn scalar_numeric(s: String, low: String) -> Value =
   else parse_number(string.replace(s, "_", ""), s)
 
 local fn parse_number(c: String, raw: String) -> Value =
-  if string.starts_with(c, "0x") or string.starts_with(c, "0X") then
-    match int.parse_radix(string.drop(c, 2), 16) { ok(n) => value.int(n), err(_) => value.string(raw) }
-  else if has_prefix(c, "0o") or has_prefix(c, "0O") then num_signed_base(c, raw, "o")
+  if string.starts_with(c, "0x") or string.starts_with(c, "0X") then match int.parse_radix(
+    string.drop(c, 2),
+    16,
+  ) {
+    ok(n) => value.int(n),
+    err(_) => value.string(raw),
+  } else if has_prefix(c, "0o") or has_prefix(c, "0O") then num_signed_base(c, raw, "o")
   else if has_prefix(c, "0b") or has_prefix(c, "0B") then num_signed_base(c, raw, "b")
   else if is_legacy_oct(c) then num_legacy_oct(c, raw)
   else try_decimal(c, raw)
-local fn has_prefix(c: String, p: String) -> Bool = string.starts_with(c, p) or string.starts_with(c, "-" + p)
+
+local fn has_prefix(c: String, p: String) -> Bool = string.starts_with(c, p) or string.starts_with(
+  c,
+  "-" + p,
+)
+
 local fn num_signed_base(c: String, raw: String, kind: String) -> Value = {
   let neg = string.starts_with(c, "-")
   let skip = if neg then 3 else 2
   let digits = string.drop(c, skip)
   let parsed = if kind == "o" then parse_oct(digits) else parse_bin(digits)
-  match parsed { ok(n) => value.int(if neg then 0 - n else n), err(_) => value.string(raw) }
+  match parsed {
+    ok(n) => value.int(if neg then 0 - n else n),
+    err(_) => value.string(raw),
+  }
 }
-local fn is_legacy_oct(c: String) -> Bool =
-  (string.len(c) > 1 and string.starts_with(c, "0") and not string.contains(c, ".") and not string.contains(c, "e"))
-  or (string.len(c) > 2 and string.starts_with(c, "-0") and not string.contains(c, "."))
+
+local fn is_legacy_oct(c: String) -> Bool = (string.len(c) > 1 and string.starts_with(c, "0") and not string.contains(
+  c,
+  ".",
+) and not string.contains(c, "e")) or (string.len(c) > 2 and string.starts_with(c, "-0") and not string.contains(
+  c,
+  ".",
+))
+
 local fn num_legacy_oct(c: String, raw: String) -> Value = {
   let neg = string.starts_with(c, "-")
   match parse_oct(string.drop(c, if neg then 2 else 1)) {
-    ok(n) => value.int(if neg then 0 - n else n), err(_) => try_decimal(c, raw),
+    ok(n) => value.int(if neg then 0 - n else n),
+    err(_) => value.string(raw),
   }
 }
-local fn try_decimal(c: String, raw: String) -> Value =
-  match int.parse(c) { ok(n) => value.int(n), err(_) => match float.parse(c) { ok(f) => value.float(f), err(_) => value.string(raw) } }
+
+local fn try_decimal(c: String, raw: String) -> Value = match int.parse(c) {
+  ok(n) => value.int(n),
+  err(_) => match float.parse(c) {
+    ok(f) => value.float(f),
+    err(_) => value.string(raw),
+  },
+}
+
 local fn parse_oct(s: String) -> Result[Int, String] = oct_rec(string.to_list(s), 0)
-local fn oct_rec(cs: List[String], acc: Int) -> Result[Int, String] =
-  match list.first(cs) {
-    none => ok(acc),
-    some(ch) => { let d = (string.to_codepoint(string.get(ch, 0) ?? "") ?? 0) - 48; if d >= 0 and d < 8 then oct_rec(list.drop(cs, 1), acc * 8 + d) else err("bad") },
-  }
+
+local fn oct_rec(cs: List[String], acc: Int) -> Result[Int, String] = match list.first(cs) {
+  none => ok(acc),
+  some(ch) => {
+    let d = (string.to_codepoint(string.get(ch, 0) ?? "") ?? 0) - 48
+    if d >= 0 and d < 8 then oct_rec(list.drop(cs, 1), acc * 8 + d) else err("bad")
+  },
+}
+
 local fn parse_bin(s: String) -> Result[Int, String] = bin_rec(string.to_list(s), 0)
-local fn bin_rec(cs: List[String], acc: Int) -> Result[Int, String] =
-  match list.first(cs) {
-    none => ok(acc),
-    some(ch) => if ch == "0" then bin_rec(list.drop(cs, 1), acc * 2) else if ch == "1" then bin_rec(list.drop(cs, 1), acc * 2 + 1) else err("bad"),
-  }
 
-local fn unescape(s: String) -> String = esc_rec(s, 0, "")
-local fn esc_rec(s: String, pos: Int, acc: String) -> String =
-  if pos >= string.len(s) then acc
-  else esc_step(s, pos, acc, string.get(s, pos) ?? "")
-local fn esc_step(s: String, pos: Int, acc: String, c: String) -> String =
-  if c == "\\" then esc_rec(s, pos + 2, acc + esc_char(string.get(s, pos + 1) ?? ""))
-  else esc_rec(s, pos + 1, acc + c)
-local fn esc_char(c: String) -> String =
-  match c { "n" => "\n", "t" => "\t", "r" => "\r", "\\" => "\\", "\"" => "\"", o => "\\" + o }
-
-local fn parse_flow_seq(s: String) -> Value = {
-  let inner = string.trim(string.slice(s, 1, string.len(s) - 1))
-  if string.is_empty(inner) then value.array([])
-  else value.array(split_flow(inner) |> list.map((i) => parse_scalar(string.trim(i))))
+local fn bin_rec(cs: List[String], acc: Int) -> Result[Int, String] = match list.first(cs) {
+  none => ok(acc),
+  some(ch) => if ch == "0" then bin_rec(list.drop(cs, 1), acc * 2)
+  else if ch == "1" then bin_rec(list.drop(cs, 1), acc * 2 + 1) else err("bad"),
 }
-local fn parse_flow_map(s: String) -> Value = {
-  let inner = string.trim(string.slice(s, 1, string.len(s) - 1))
-  if string.is_empty(inner) then value.object([])
-  else value.object(split_flow(inner) |> list.map((e) => {
-    let t = string.trim(e)
-    let cp = find_colon(t) ?? 0
-    (string.trim(string.slice(t, 0, cp)), parse_scalar(string.trim(string.drop(t, cp + 1))))
-  }))
-}
-local fn split_flow(s: String) -> List[String] = flow_rec(s, 0, 0, 0, [])
-local fn flow_rec(s: String, pos: Int, start: Int, depth: Int, acc: List[String]) -> List[String] =
-  if pos >= string.len(s) then { let last = string.trim(string.slice(s, start, pos)); if string.is_empty(last) then acc else acc + [last] }
-  else flow_step(s, pos, start, depth, acc, string.get(s, pos) ?? "")
-local fn flow_step(s: String, pos: Int, start: Int, depth: Int, acc: List[String], c: String) -> List[String] =
-  if c == "[" or c == "{" then flow_rec(s, pos + 1, start, depth + 1, acc)
-  else if c == "]" or c == "}" then flow_rec(s, pos + 1, start, depth - 1, acc)
-  else if c == "," and depth == 0 then flow_rec(s, pos + 1, pos + 1, 0, acc + [string.slice(s, start, pos)])
-  else flow_rec(s, pos + 1, start, depth, acc)
 
-local fn emit(v: Value, ind: Int) -> String =
-  match value.as_string(v) { ok(s) => emit_scalar(s), err(_) => emit_non_string(v, ind) }
-local fn emit_non_string(v: Value, ind: Int) -> String =
-  match value.as_int(v) { ok(n) => int.to_string(n), err(_) => emit_non_int(v, ind) }
-local fn emit_non_int(v: Value, ind: Int) -> String =
-  match value.as_float(v) { ok(f) => float.to_string(f), err(_) =>
-  match value.as_bool(v) { ok(b) => if b then "true" else "false", err(_) =>
-  match value.as_array(v) { ok(items) => emit_seq(items, ind), err(_) => emit_obj(v, ind) }}}
+local fn emit(v: Value, ind: Int) -> String = match value.as_string(v) {
+  ok(s) => emit_scalar(s),
+  err(_) => emit_non_string(v, ind),
+}
+
+local fn emit_non_string(v: Value, ind: Int) -> String = match value.as_int(v) {
+  ok(n) => int.to_string(n),
+  err(_) => emit_non_int(v, ind),
+}
+
+local fn emit_non_int(v: Value, ind: Int) -> String = match value.as_float(v) {
+  ok(f) => float.to_string(f),
+  err(_) => match value.as_bool(v) {
+    ok(b) => if b then "true" else "false",
+    err(_) => match value.as_array(v) {
+      ok(items) => emit_seq(items, ind),
+      err(_) => emit_obj(v, ind),
+    },
+  },
+}
+
 local fn emit_obj(v: Value, ind: Int) -> String = {
   let keys = list.map(value.as_object(v) ?? [], (kv) => kv.0)
   if list.is_empty(keys) then (if json.stringify(v) == "null" then "null" else "{}")
   else emit_map(v, keys, ind)
 }
+
 local fn emit_scalar(s: String) -> String =
-  if needs_quote(s) then "\"${string.replace(string.replace(s, "\\", "\\\\"), "\"", "\\\"")}\""
+  if needs_quote(s) then "\"${s |> string.to_list |> list.map(escape_char) |> list.join("")}\""
   else s
-local fn needs_quote(s: String) -> Bool =
-  has_special_chars(s) or is_reserved_word(s) or looks_numeric(s)
-local fn has_special_chars(s: String) -> Bool =
-  string.contains(s, ": ") or string.contains(s, "#") or string.contains(s, "\n")
-  or string.starts_with(s, "- ") or string.starts_with(s, "[") or string.starts_with(s, "{")
-local fn is_reserved_word(s: String) -> Bool = { let l = string.to_lower(s); is_null_str(s) or is_bool_true(l) or is_bool_false(l) }
-local fn looks_numeric(s: String) -> Bool =
-  match int.parse(s) { ok(_) => true, err(_) => match float.parse(s) { ok(_) => true, err(_) => false } }
+
+local fn reads_as_date_or_time(s: String) -> Bool = string.contains("0123456789+-", char_at(s, 0)) and string.contains(
+  "0123456789",
+  string.drop(s, 1) |> string.take(1),
+) and (string.contains(string.drop(s, 1), "-") or string.contains(s, ":")) or string.contains(
+  "0123456789",
+  char_at(s, 0),
+) and string.contains(s, ":")
+
+local fn needs_quote(s: String) -> Bool = has_special_chars(s) or reads_as_date_or_time(s) or result.is_err(value.as_string(plain_value(s)))
+
+local fn has_special_chars(s: String) -> Bool = string.contains(s, ": ") or string.ends_with(s, ":") or string.contains(
+  s,
+  "#",
+) or string.trim(s) != s or string.contains("[]{},&*!|>'\"%@`?", char_at(s, 0)) or is_seq_start(s) or s == "<<" or s == "=" or s == "---" or s == "..." or (s |> string.to_list |> list.any((c) => escape_char(c) != c))
+
+local fn escape_char(c: String) -> String = match c {
+  "\\" => "\\\\",
+  "\"" => "\\\"",
+  "\n" => "\\n",
+  "\t" => "\\t",
+  "\r" => "\\r",
+  _ => {
+    let n = string.to_codepoint(c) ?? 0
+    if n < 32 or n == 127 then "\\x" + string.pad_start(int.to_hex(n), 2, "0")
+    else c
+  },
+}
+
 local fn emit_seq(items: List[Value], ind: Int) -> String = {
   let p = string.repeat("  ", ind)
   if list.is_empty(items) then "[]"
@@ -270,6 +665,7 @@ local fn emit_seq(items: List[Value], ind: Int) -> String = {
     if is_compound(item) then "${p}-\n${emit(item, ind + 1)}" else "${p}- ${emit(item, ind + 1)}"
   }) |> list.join("\n")
 }
+
 local fn emit_map(v: Value, keys: List[String], ind: Int) -> String = {
   let p = string.repeat("  ", ind)
   keys |> list.map((key) => {
@@ -278,12 +674,8 @@ local fn emit_map(v: Value, keys: List[String], ind: Int) -> String = {
     if is_compound(val) then "${p}${ks}:\n${emit(val, ind + 1)}" else "${p}${ks}: ${emit(val, ind + 1)}"
   }) |> list.join("\n")
 }
-local fn is_compound(v: Value) -> Bool =
-  match value.as_array(v) { ok(_) => true, err(_) => is_map_value(v) }
-local fn is_map_value(v: Value) -> Bool = not (json.stringify(v) == "null" or is_scalar_type(v))
-local fn is_scalar_type(v: Value) -> Bool =
-  match value.as_string(v) { ok(_) => true, err(_) => is_numeric_or_bool(v) }
-local fn is_numeric_or_bool(v: Value) -> Bool =
-  match value.as_int(v) { ok(_) => true, err(_) =>
-  match value.as_float(v) { ok(_) => true, err(_) =>
-  match value.as_bool(v) { ok(_) => true, err(_) => false }}}
+
+local fn is_compound(v: Value) -> Bool = match value.as_array(v) {
+  ok(items) => not list.is_empty(items),
+  err(_) => not list.is_empty(value.as_object(v) ?? []),
+}

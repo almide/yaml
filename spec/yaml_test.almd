@@ -3,23 +3,21 @@ import json
 
 fn unwrap(r: Result[Value, String]) -> Value = match r {
   ok(v) => v,
-  err(e) => { println("ERROR: ${e}"); value.null() },
+  err(e) => {
+    println("ERROR: ${e}")
+    value.null()
+  },
 }
 
-fn gs(v: Value, key: String) -> String =
-  value.as_string(value.get(v, key) ?? value.null()) ?? ""
+fn gs(v: Value, key: String) -> String = value.as_string(value.get(v, key) ?? value.null()) ?? ""
 
-fn gi(v: Value, key: String) -> Int =
-  value.as_int(value.get(v, key) ?? value.null()) ?? 0
+fn gi(v: Value, key: String) -> Int = value.as_int(value.get(v, key) ?? value.null()) ?? 0
 
-fn gf(v: Value, key: String) -> Float =
-  value.as_float(value.get(v, key) ?? value.null()) ?? 0.0
+fn gf(v: Value, key: String) -> Float = value.as_float(value.get(v, key) ?? value.null()) ?? 0.0
 
-fn gb(v: Value, key: String) -> Bool =
-  value.as_bool(value.get(v, key) ?? value.null()) ?? false
+fn gb(v: Value, key: String) -> Bool = value.as_bool(value.get(v, key) ?? value.null()) ?? false
 
-fn go(v: Value, key: String) -> Value =
-  value.get(v, key) ?? value.object([])
+fn go(v: Value, key: String) -> Value = value.get(v, key) ?? value.object([])
 
 fn ga(v: Value) -> List[Value] = value.as_array(v) ?? []
 
@@ -29,10 +27,6 @@ fn is_err(r: Result[Value, String]) -> Bool = match r {
   ok(_) => false,
   err(_) => true,
 }
-
-// ═══════════════════════════════════════════════════════
-// Scalars: basic types
-// ═══════════════════════════════════════════════════════
 
 test "string value" {
   let v = unwrap(yaml.parse("name: Alice"))
@@ -72,7 +66,6 @@ test "boolean false" {
   assert_eq(gb(unwrap(yaml.parse("x: false")), "x"), false)
 }
 
-// yaml.v3 compatible: yes/no/on/off
 test "boolean yes" {
   assert_eq(gb(unwrap(yaml.parse("x: yes")), "x"), true)
 }
@@ -105,7 +98,6 @@ test "boolean FALSE" {
   assert_eq(gb(unwrap(yaml.parse("x: FALSE")), "x"), false)
 }
 
-// Null variants
 test "null" {
   assert_eq(gs(unwrap(yaml.parse("x: null")), "x"), "")
 }
@@ -126,7 +118,6 @@ test "empty value is null" {
   assert_eq(gs(unwrap(yaml.parse("x:")), "x"), "")
 }
 
-// Quoted strings
 test "double quoted" {
   assert_eq(gs(unwrap(yaml.parse('name: "Alice"')), "name"), "Alice")
 }
@@ -146,10 +137,6 @@ test "string that looks like number stays string when quoted" {
 test "string that looks like bool stays string when quoted" {
   assert_eq(gs(unwrap(yaml.parse('v: "true"')), "v"), "true")
 }
-
-// ═══════════════════════════════════════════════════════
-// Mappings
-// ═══════════════════════════════════════════════════════
 
 test "simple mapping" {
   let v = unwrap(yaml.parse("host: localhost\nport: 3000"))
@@ -180,10 +167,6 @@ test "empty value mapping" {
   let v = unwrap(yaml.parse("a:\nb: 2"))
   assert_eq(gi(v, "b"), 2)
 }
-
-// ═══════════════════════════════════════════════════════
-// Sequences
-// ═══════════════════════════════════════════════════════
 
 test "simple sequence" {
   let v = unwrap(yaml.parse("- a\n- b\n- c"))
@@ -231,10 +214,6 @@ test "nested sequence in sequence" {
   assert_eq(list.len(outer), 2)
 }
 
-// ═══════════════════════════════════════════════════════
-// Flow collections
-// ═══════════════════════════════════════════════════════
-
 test "flow sequence" {
   let v = unwrap(yaml.parse("tags: [a, b, c]"))
   assert_eq(list.len(ga(go(v, "tags"))), 3)
@@ -252,7 +231,10 @@ test "empty flow sequence" {
 }
 
 test "empty flow mapping" {
-  assert_eq(list.len(list.map(value.as_object(go(unwrap(yaml.parse("meta: {}")), "meta")) ?? [], (kv) => kv.0)), 0)
+  assert_eq(
+    list.len(list.map(value.as_object(go(unwrap(yaml.parse("meta: {}")), "meta")) ?? [], (kv) => kv.0)),
+    0,
+  )
 }
 
 test "flow sequence of numbers" {
@@ -266,10 +248,6 @@ test "flow with quoted strings" {
   let items = ga(go(v, "tags"))
   assert_eq(s(list.get(items, 0) ?? value.null()), "hello world")
 }
-
-// ═══════════════════════════════════════════════════════
-// Block scalars (| and >)
-// ═══════════════════════════════════════════════════════
 
 test "literal block scalar" {
   let text = "desc: |\n  line1\n  line2\n  line3"
@@ -300,10 +278,6 @@ test "folded block joins lines" {
   assert_eq(gs(v, "data"), "first second\n")
 }
 
-// ═══════════════════════════════════════════════════════
-// Document separator
-// ═══════════════════════════════════════════════════════
-
 test "document with ---" {
   let v = unwrap(yaml.parse("---\nname: Alice"))
   assert_eq(gs(v, "name"), "Alice")
@@ -313,10 +287,6 @@ test "document with --- and ..." {
   let v = unwrap(yaml.parse("---\nname: Alice\n..."))
   assert_eq(gs(v, "name"), "Alice")
 }
-
-// ═══════════════════════════════════════════════════════
-// Comments & whitespace
-// ═══════════════════════════════════════════════════════
 
 test "inline comment" {
   assert_eq(gs(unwrap(yaml.parse("name: Alice # the user")), "name"), "Alice")
@@ -341,10 +311,6 @@ test "trailing whitespace" {
   assert_eq(gs(v, "name"), "Alice")
 }
 
-// ═══════════════════════════════════════════════════════
-// Stringify
-// ═══════════════════════════════════════════════════════
-
 test "stringify mapping" {
   let obj = value.object([("name", value.string("test")), ("port", value.int(80))])
   let text = yaml.stringify(obj)
@@ -360,7 +326,9 @@ test "stringify sequence" {
 }
 
 test "stringify nested" {
-  let obj = value.object([("server", value.object([("host", value.string("localhost"))]))])
+  let obj = value.object([
+    ("server", value.object([("host", value.string("localhost"))]))
+  ])
   let text = yaml.stringify(obj)
   assert(string.contains(text, "server:"))
   assert(string.contains(text, "  host: localhost"))
@@ -388,10 +356,6 @@ test "stringify special strings" {
   assert(string.contains(text, "\"true\""))
 }
 
-// ═══════════════════════════════════════════════════════
-// Roundtrip
-// ═══════════════════════════════════════════════════════
-
 test "roundtrip mapping" {
   let obj = value.object([("host", value.string("localhost")), ("port", value.int(8080))])
   let text = yaml.stringify(obj)
@@ -402,7 +366,7 @@ test "roundtrip mapping" {
 
 test "roundtrip nested" {
   let obj = value.object([
-    ("db", value.object([("host", value.string("pg")), ("port", value.int(5432))])),
+    ("db", value.object([("host", value.string("pg")), ("port", value.int(5432))]))
   ])
   let text = yaml.stringify(obj)
   let v = unwrap(yaml.parse(text))
@@ -417,12 +381,10 @@ test "roundtrip sequence" {
   assert_eq(list.len(ga(v)), 2)
 }
 
-// ═══════════════════════════════════════════════════════
-// Codec
-// ═══════════════════════════════════════════════════════
-
 type Config: Codec = { host: String, port: Int, debug: Bool }
+
 type Nested: Codec = { db: DbConf }
+
 type DbConf: Codec = { host: String, port: Int }
 
 test "codec encode" {
@@ -463,10 +425,6 @@ test "codec nested roundtrip" {
     err(e) => assert(false, "parse: ${e}"),
   }
 }
-
-// ═══════════════════════════════════════════════════════
-// Real-world YAML (yaml.v3 compatible)
-// ═══════════════════════════════════════════════════════
 
 test "docker-compose style" {
   let text = """
@@ -538,10 +496,6 @@ test "kubernetes pod style" {
   assert_eq(gs(c, "image"), "nginx:1.25")
 }
 
-// ═══════════════════════════════════════════════════════
-// Integer formats (hex, octal, binary)
-// ═══════════════════════════════════════════════════════
-
 test "binary integer 0b10" {
   let v = unwrap(yaml.parse("v: 0b10"))
   assert_eq(gi(v, "v"), 2)
@@ -592,10 +546,6 @@ test "negative integer -10" {
   assert_eq(gi(v, "v"), -10)
 }
 
-// ═══════════════════════════════════════════════════════
-// Float edge cases
-// ═══════════════════════════════════════════════════════
-
 test "float 0.1" {
   let v = unwrap(yaml.parse("v: 0.1"))
   assert_eq(gf(v, "v"), 0.1)
@@ -631,10 +581,6 @@ test "fixed float with underscores 685_230.15" {
   assert_eq(gf(v, "v"), 685230.15)
 }
 
-// ═══════════════════════════════════════════════════════
-// Special float values (.Inf, -.Inf)
-// ═══════════════════════════════════════════════════════
-
 test "positive infinity .Inf" {
   let v = unwrap(yaml.parse("v: .Inf"))
   assert(gf(v, "v") > 999999999999.0)
@@ -649,10 +595,6 @@ test "negative infinity lowercase -.inf" {
   let v = unwrap(yaml.parse("v: -.inf"))
   assert(gf(v, "v") < -999999999999.0)
 }
-
-// ═══════════════════════════════════════════════════════
-// Boolean (YAML 1.2 spec)
-// ═══════════════════════════════════════════════════════
 
 test "canonical true" {
   assert_eq(gb(unwrap(yaml.parse("v: true")), "v"), true)
@@ -678,10 +620,6 @@ test "bool FALSE" {
   assert_eq(gb(unwrap(yaml.parse("v: FALSE")), "v"), false)
 }
 
-// ═══════════════════════════════════════════════════════
-// Null variants
-// ═══════════════════════════════════════════════════════
-
 test "empty value is null (explicit)" {
   let v = unwrap(yaml.parse("empty:"))
   assert_eq(json.stringify(value.get(v, "empty") ?? value.null()), "null")
@@ -696,10 +634,6 @@ test "english null" {
   let v = unwrap(yaml.parse("v: null"))
   assert_eq(json.stringify(value.get(v, "v") ?? value.null()), "null")
 }
-
-// ═══════════════════════════════════════════════════════
-// Flow sequences
-// ═══════════════════════════════════════════════════════
 
 test "flow seq [A,B]" {
   let v = unwrap(yaml.parse("seq: [A,B]"))
@@ -726,10 +660,6 @@ test "flow seq mixed types [A,1,C]" {
   assert_eq(s(list.get(items, 2) ?? value.null()), "C")
 }
 
-// ═══════════════════════════════════════════════════════
-// Block sequences
-// ═══════════════════════════════════════════════════════
-
 test "block seq two items" {
   let v = unwrap(yaml.parse("seq:\n - A\n - B"))
   let items = ga(go(v, "seq"))
@@ -753,10 +683,6 @@ test "block seq mixed types" {
   assert_eq(s(list.get(items, 2) ?? value.null()), "C")
 }
 
-// ═══════════════════════════════════════════════════════
-// Literal block scalar (|)
-// ═══════════════════════════════════════════════════════
-
 test "literal block with comment" {
   let v = unwrap(yaml.parse("scalar: | # Comment\n\n literal\n\n \ttext\n"))
   let d = gs(v, "scalar")
@@ -764,20 +690,12 @@ test "literal block with comment" {
   assert(string.contains(d, "text"))
 }
 
-// ═══════════════════════════════════════════════════════
-// Folded block scalar (>)
-// ═══════════════════════════════════════════════════════
-
 test "folded block complex" {
   let v = unwrap(yaml.parse("scalar: >\n\n folded\n line\n \n next\n line\n\n last\n line\n"))
   let d = gs(v, "scalar")
   assert(string.contains(d, "folded"))
   assert(string.contains(d, "last"))
 }
-
-// ═══════════════════════════════════════════════════════
-// Inline flow mapping
-// ═══════════════════════════════════════════════════════
 
 test "flow mapping nested" {
   let v = unwrap(yaml.parse("a: {b: c}"))
@@ -789,10 +707,6 @@ test "flow mapping with int key" {
   let inner = go(v, "a")
   assert_eq(gs(inner, "b"), "c")
 }
-
-// ═══════════════════════════════════════════════════════
-// String edge cases
-// ═══════════════════════════════════════════════════════
 
 test "string -b_c stays string" {
   let v = unwrap(yaml.parse("a: -b_c"))
@@ -834,10 +748,6 @@ test "quoted string that looks like timestamp" {
   assert_eq(gs(v, "a"), "2015-01-01")
 }
 
-// ═══════════════════════════════════════════════════════
-// URL with colons in flow mapping (issue #295)
-// ═══════════════════════════════════════════════════════
-
 test "URL in flow mapping" {
   let v = unwrap(yaml.parse("a: {b: https://github.com/go-yaml/yaml}"))
   assert_eq(gs(go(v, "a"), "b"), "https://github.com/go-yaml/yaml")
@@ -850,36 +760,20 @@ test "URL in flow sequence" {
   assert_eq(s(list.get(items, 0) ?? value.null()), "https://github.com/go-yaml/yaml")
 }
 
-// ═══════════════════════════════════════════════════════
-// Quoted values with special chars
-// ═══════════════════════════════════════════════════════
-
 test "single quoted key and value" {
   let v = unwrap(yaml.parse("'1': '\"2\"'"))
   assert_eq(gs(v, "1"), "\"2\"")
 }
-
-// ═══════════════════════════════════════════════════════
-// Nested mapping
-// ═══════════════════════════════════════════════════════
 
 test "nested mapping a.b.c" {
   let v = unwrap(yaml.parse("a:\n b:\n  c: d"))
   assert_eq(gs(go(go(v, "a"), "b"), "c"), "d")
 }
 
-// ═══════════════════════════════════════════════════════
-// Document separator edge cases
-// ═══════════════════════════════════════════════════════
-
 test "doc with --- and trailing ..." {
   let v = unwrap(yaml.parse("---\nhello: world\n..."))
   assert_eq(gs(v, "hello"), "world")
 }
-
-// ═══════════════════════════════════════════════════════
-// CRLF line endings
-// ═══════════════════════════════════════════════════════
 
 test "CRLF line endings" {
   let v = unwrap(yaml.parse("a: b\r\nc:\r\n- d\r\n- e\r\n"))
@@ -887,10 +781,6 @@ test "CRLF line endings" {
   let items = ga(go(v, "c"))
   assert_eq(list.len(items), 2)
 }
-
-// ═══════════════════════════════════════════════════════
-// Stringify edge cases (from encode_test.go)
-// ═══════════════════════════════════════════════════════
 
 test "stringify true as string is quoted" {
   let obj = value.object([("v", value.string("true"))])
@@ -946,17 +836,16 @@ test "stringify number-like string is quoted" {
   assert(string.contains(text, "\"10\""))
 }
 
-// NOTE: go-yaml quotes "-" as "'-'" but our emit_scalar only checks "- " (with space).
-// This test documents the gap: bare "-" should be quoted to avoid ambiguity with sequence.
 test "stringify dash roundtrips" {
   let obj = value.object([("a", value.string("-"))])
   let text = yaml.stringify(obj)
-  // Whether quoted or not, roundtrip should preserve the value
   assert(string.contains(text, "a:"))
 }
 
 test "stringify sequence under mapping" {
-  let obj = value.object([("v", value.array([value.string("A"), value.string("B")]))])
+  let obj = value.object([
+    ("v", value.array([value.string("A"), value.string("B")]))
+  ])
   let text = yaml.stringify(obj)
   assert(string.contains(text, "v:"))
   assert(string.contains(text, "- A"))
@@ -964,15 +853,13 @@ test "stringify sequence under mapping" {
 }
 
 test "stringify nested map" {
-  let obj = value.object([("a", value.object([("b", value.string("c"))]))])
+  let obj = value.object([
+    ("a", value.object([("b", value.string("c"))]))
+  ])
   let text = yaml.stringify(obj)
   assert(string.contains(text, "a:"))
   assert(string.contains(text, "b: c"))
 }
-
-// ═══════════════════════════════════════════════════════
-// Stringify roundtrips
-// ═══════════════════════════════════════════════════════
 
 test "roundtrip true value" {
   let obj = value.object([("v", value.bool(true))])
@@ -1023,10 +910,6 @@ test "roundtrip string off" {
   assert_eq(gs(v, "a"), "off")
 }
 
-// ═══════════════════════════════════════════════════════
-// Multiline / complex YAML
-// ═══════════════════════════════════════════════════════
-
 test "mapping with nested sequence and nested map" {
   let text = "v:\n    - A\n    - 1\n    - B:\n        - 2\n        - 3"
   let v = unwrap(yaml.parse(text))
@@ -1049,14 +932,296 @@ test "multiple nested levels" {
   assert_eq(gs(go(go(go(v, "a"), "b"), "c"), "d"), "deep")
 }
 
-// ═══════════════════════════════════════════════════════
-// Error cases (should return err)
-// ═══════════════════════════════════════════════════════
+effect fn parsed(text: String) -> String = match yaml.parse(text) {
+  ok(v) => json.stringify(v),
+  err(e) => e,
+}
 
-// TODO: unclosed flow collection error detection
-// test "unclosed flow sequence is error" {
-//   assert(is_err(yaml.parse("v: [A,")))
-// }
-// test "unclosed nested flow sequence is error" {
-//   assert(is_err(yaml.parse("v:\n- [A,")))
-// }
+test "a hash line inside a block is text" {
+  assert_eq(
+    parsed("run: |\n  # first\n  echo hi # second\n\n  # last\n")!,
+    "{\"run\":\"# first\\necho hi # second\\n\\n# last\\n\"}",
+  )
+}
+
+test "blank lines after a block are not part of it" {
+  assert_eq(parsed("a: |\n  one\n\n\nb: 1\n")!, "{\"a\":\"one\\n\",\"b\":1}")
+}
+
+test "a block keeps them with +" {
+  assert_eq(parsed("a: |+\n  one\n\nb: 1\n")!, "{\"a\":\"one\\n\\n\",\"b\":1}")
+}
+
+test "a block drops its last newline with -" {
+  assert_eq(parsed("a: |-\n  one\n  two\n\nb: 1\n")!, "{\"a\":\"one\\ntwo\",\"b\":1}")
+}
+
+test "a block keeps deeper indentation" {
+  assert_eq(parsed("a: |\n  if x; then\n    y\n  fi\n")!, "{\"a\":\"if x; then\\n  y\\nfi\\n\"}")
+}
+
+test "a block may state its indentation" {
+  assert_eq(parsed("a: |2\n    two more\n  none more\n")!, "{\"a\":\"  two more\\nnone more\\n\"}")
+}
+
+test "a block may be empty" {
+  assert_eq(parsed("a: |\nb: 1\n")!, "{\"a\":\"\",\"b\":1}")
+}
+
+test "a block in a list" {
+  assert_eq(parsed("- |\n  one\n  two\n- x\n")!, "[\"one\\ntwo\\n\",\"x\"]")
+}
+
+test "a block holds what looks like structure" {
+  assert_eq(
+    parsed("a: |\n  - x: [1\n  \"open\n  ---\nb: 1\n")!,
+    "{\"a\":\"- x: [1\\n\\\"open\\n---\\n\",\"b\":1}",
+  )
+}
+
+test "a folded block keeps its paragraphs" {
+  assert_eq(
+    parsed("a: >\n  one\n  two\n\n  three\n    code\n  four\n")!,
+    "{\"a\":\"one two\\nthree\\n  code\\nfour\\n\"}",
+  )
+}
+
+test "a map in braces in a list" {
+  assert_eq(
+    parsed("include:\n  - { os: linux, arch: [x64, arm] }\n  - {os: mac, n: {deep: 1}}\n")!,
+    "{\"include\":[{\"os\":\"linux\",\"arch\":[\"x64\",\"arm\"]},{\"os\":\"mac\",\"n\":{\"deep\":1}}]}",
+  )
+}
+
+test "brackets with quotes and a comment" {
+  assert_eq(parsed("a: [ \"x, y\", '#1', z ] # why\n")!, "{\"a\":[\"x, y\",\"#1\",\"z\"]}")
+}
+
+test "a brace entry without a value" {
+  assert_eq(parsed("a: {x, y: , z: 1}\n")!, "{\"a\":{\"x\":null,\"y\":null,\"z\":1}}")
+}
+
+test "list entries line up with their first key" {
+  assert_eq(parsed("-   a: 1\n    b: 2\n-   c: 3\n")!, "[{\"a\":1,\"b\":2},{\"c\":3}]")
+}
+
+test "a list at the indentation of its key" {
+  assert_eq(parsed("a:\n- 1\n- 2\nb: 3\n")!, "{\"a\":[1,2],\"b\":3}")
+}
+
+test "a template is plain text" {
+  assert_eq(
+    parsed("if: \${{ github.event_name == 'push' && x != 1 }}\n")!,
+    "{\"if\":\"\${{ github.event_name == 'push' && x != 1 }}\"}",
+  )
+}
+
+test "a quote inside a word is text" {
+  assert_eq(parsed("a: it's # why\nb: don't\n")!, "{\"a\":\"it's\",\"b\":\"don't\"}")
+}
+
+test "a doubled single quote" {
+  assert_eq(parsed("a: 'it''s'\n")!, "{\"a\":\"it's\"}")
+}
+
+test "escapes" {
+  assert_eq(parsed("a: \"\\x41\\u00e9\\t\\\\ \\/\"\n")!, "{\"a\":\"Aé\\t\\\\ /\"}")
+}
+
+test "a hash inside a word" {
+  assert_eq(parsed("a: x#y\n")!, "{\"a\":\"x#y\"}")
+}
+
+test "a colon inside a word" {
+  assert_eq(parsed("a: http://x:80/y\n")!, "{\"a\":\"http://x:80/y\"}")
+}
+
+test "a leading zero that is not octal stays text" {
+  assert_eq(parsed("commit: 0282574\n")!, "{\"commit\":\"0282574\"}")
+}
+
+test "a single value" {
+  assert_eq(parsed("hello world\n")!, "\"hello world\"")
+}
+
+effect fn refused_for(text: String, why: String) -> Bool = match yaml.parse(text) {
+  ok(_) => false,
+  err(e) => string.starts_with(e, "yaml: ") and string.contains(e, why) and string.contains(
+    e,
+    " at line ",
+  ),
+}
+
+test "refuses an unclosed bracket" {
+  assert(refused_for("a: [1", "must close on the line")!)
+}
+
+test "refuses an unclosed quote" {
+  assert(refused_for("a: \"x", "quoted string must close")!)
+}
+
+test "refuses a tab as indentation" {
+  assert(refused_for("a:\n\tb: 1", "a tab cannot indent")!)
+}
+
+test "refuses a key written twice" {
+  assert(refused_for("a: 1\nb: 2\na: 3", "`a` is written twice at line 3")!)
+}
+
+test "refuses a key written twice in braces" {
+  assert(refused_for("a: {x: 1, x: 2}", "`x` is written twice")!)
+}
+
+test "refuses an anchor" {
+  assert(refused_for("a: &x 1", "anchor or alias")!)
+}
+
+test "refuses an alias" {
+  assert(refused_for("a: *x", "anchor or alias")!)
+}
+
+test "refuses a tag" {
+  assert(refused_for("a: !Ref x", "a tag (!)")!)
+}
+
+test "refuses a merge key" {
+  assert(refused_for("a:\n  <<: 1", "merge key")!)
+}
+
+test "refuses a complex key" {
+  assert(refused_for("? a\n: b", "complex key")!)
+}
+
+test "refuses a second document" {
+  assert(refused_for("a: 1\n---\nb: 2", "more than one document")!)
+}
+
+test "refuses a directive" {
+  assert(refused_for("%YAML 1.2\n---\na: 1", "%directive")!)
+}
+
+test "refuses a value that goes on to the next line" {
+  assert(refused_for("a: one\n  two", "goes on to the next line")!)
+}
+
+test "refuses a line without a key" {
+  assert(refused_for("a: 1\nb", "expected `key: value` at line 2")!)
+}
+
+test "refuses indentation that fits nothing" {
+  assert(refused_for("a:\n    b: 1\n  c: 2", "at line 3")!)
+}
+
+test "refuses two values on a line" {
+  assert(refused_for("a: b: c", "a second `: `")!)
+}
+
+test "refuses text after a quote" {
+  assert(refused_for("a: \"x\" y", "after the closing quote")!)
+}
+
+test "refuses text after a bracket" {
+  assert(refused_for("a: [1] y", "after the closing bracket")!)
+}
+
+test "refuses an unknown escape" {
+  assert(refused_for("a: \"\\q\"", "is not an escape")!)
+}
+
+test "refuses a bad character code" {
+  assert(refused_for("a: \"\\ud800\"", "is not a character code")!)
+}
+
+test "refuses a bad block header" {
+  assert(refused_for("a: |x\n  y", "not a block header")!)
+}
+
+test "refuses a missing key" {
+  assert(refused_for(": 1", "a key is missing")!)
+}
+
+test "refuses brackets nested without end" {
+  assert(refused_for(
+    "a: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+    "nested too deeply",
+  )!)
+}
+
+test "every text survives being written and read" {
+  let texts = [
+    "",
+    "-",
+    "- x",
+    "a: b",
+    "a:",
+    "#x",
+    "x #y",
+    " lead",
+    "trail ",
+    "two\nlines",
+    "tab\there",
+    "\"q\"",
+    "it's",
+    "*x",
+    "&x",
+    "!x",
+    "%x",
+    "@x",
+    "`x",
+    "?",
+    "[x",
+    "{x",
+    "|",
+    ">",
+    "<<",
+    "---",
+    "...",
+    "true",
+    "No",
+    "null",
+    "~",
+    "0x1f",
+    "010",
+    "0282574",
+    "1_000",
+    "1e3",
+    ".inf",
+    "-5",
+    "back\\slash",
+    "\u{7}",
+    "é日本"
+  ]
+  let v = value.object(texts |> list.enumerate |> list.map((e) => ("k${e.0}", value.array([
+    value.string(e.1),
+    value.object([
+      (e.1 + "k", value.string(e.1))
+    ])
+  ]))))
+  assert_eq(parsed(yaml.stringify(v))!, json.stringify(v))
+}
+
+test "empty collections in a list survive" {
+  let v = value.array([
+    value.array([]),
+    value.object([]),
+    value.object([
+      ("a", value.array([]))
+    ])
+  ])
+  assert_eq(parsed(yaml.stringify(v))!, json.stringify(v))
+}
+
+test "refuses a blank line deeper than its block" {
+  assert(refused_for("a: |\n      \n  x", "indented deeper")!)
+}
+
+test "a line of a tab is text in a block" {
+  assert_eq(parsed("a: |\n \t\nb: 1")!, "{\"a\":\"\\t\\n\",\"b\":1}")
+}
+
+test "text that other readers take for a date or a time is quoted" {
+  assert_eq(
+    yaml.stringify(value.array(["2026-01-01", "1:30", "=", "a-1", "x:y"] |> list.map((x) => value.string(x)))),
+    "- \"2026-01-01\"\n- \"1:30\"\n- \"=\"\n- a-1\n- x:y",
+  )
+}

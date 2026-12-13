@@ -48,17 +48,25 @@ let config = ServerConfig.decode(yaml.parse(text)!)!
 | `yaml.encode` | `(T: Codec) -> String` | Encode a Codec type to YAML |
 | `yaml.decode[T]` | `(String) -> Result[T, String]` | Decode YAML to a Codec type |
 
-## Supported Features
+## What it reads
 
-- Mappings (indentation-based nesting)
-- Sequences (`- item`)
-- Scalars: plain, single-quoted, double-quoted
-- Numbers, booleans (`true`/`false`), null (`null`, `~`)
-- Comments (`#`)
-- Flow sequences (`[a, b, c]`)
-- Flow mappings (`{x: 1, y: 2}`)
-- Nested structures (arbitrary depth)
-- Sequence of mappings (`- name: A`)
+- Mappings and lists by indentation, to any depth up to 512 columns
+- Plain, `'single'` and `"double"` quoted values, with the YAML escapes
+- Blocks: `|` and `>`, with `+`, `-` and a stated indentation
+- `[a, b]` and `{x: 1}` on one line, nested
+- Numbers, `true` / `false` (also `yes` / `no` / `on` / `off`), `null` and `~`
+- Comments, and one `---` at the start
+
+Dates are read as text. A number with a leading zero that is not octal (`0282574`) is read as text.
+
+## What it refuses
+
+Everything else is an error that names the line. Nothing is guessed:
+
+- anchors and aliases (`&x`, `*x`), tags (`!Ref`), merge keys (`<<`), complex keys (`?`), `%` directives
+- a second document in the same text
+- a plain or quoted value, `[` or `{` that goes on to the next line
+- a key written twice, a tab as indentation, an unclosed quote or bracket
 
 ## License
 
